@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
-struct Func {
+struct FunctionCall {
     name: String,
     arguments: String,
 }
@@ -19,7 +19,7 @@ struct ToolCall {
     id: String,
     #[serde(rename = "type")]
     kind: ToolCallType,
-    function: Func,
+    function: FunctionCall,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -35,8 +35,8 @@ enum LLMMessage {
     Assistant {
         #[serde(skip_serializing_if = "Option::is_none")]
         content: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        tool_calls: Option<Vec<ToolCall>>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        tool_calls: Vec<ToolCall>,
     },
 }
 
@@ -44,7 +44,7 @@ fn main() {
     let mut msgs = vec![];
     msgs.push(LLMMessage::Assistant {
         content: Some("你好，有什么可以帮助你的吗？".to_string()),
-        tool_calls: None,
+        tool_calls: Vec::default(),
     });
 
     msgs.push(LLMMessage::User {
@@ -53,14 +53,14 @@ fn main() {
 
     msgs.push(LLMMessage::Assistant {
         content: None,
-        tool_calls: Some(vec![ToolCall {
+        tool_calls: vec![ToolCall {
             id: "call_001".to_string(),
             kind: ToolCallType::Function,
-            function: Func {
+            function: FunctionCall {
                 name: "add".to_string(),
                 arguments: "{\"a\":1,\"b\":2}".to_string(),
             },
-        }]),
+        }],
     });
 
     msgs.push(LLMMessage::Tool {
@@ -70,7 +70,7 @@ fn main() {
 
     msgs.push(LLMMessage::Assistant {
         content: Some("1+2等于3呀".to_string()),
-        tool_calls: None,
+        tool_calls: Vec::default(),
     });
 
     let msg_str = serde_json::to_string_pretty(&msgs).unwrap();
