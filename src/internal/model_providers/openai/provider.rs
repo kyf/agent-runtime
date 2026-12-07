@@ -1,13 +1,18 @@
-use crate::internal::agent::ToolExecute;
-
-use super::super::{
-    HTTP_USER_AGENT,
-    protocol::{LLMError, LLMMessage, LLMRequest, LLMResponse, ModelProvider},
+use crate::internal::agent::{
+    FunctionCall, Parameters, Property, PropertyType, ToolCall, ToolCallType,
 };
-use async_trait::async_trait;
-use reqwest::Client;
+use crate::internal::model_providers::protocol::{
+    LLMError, LLMMessage, LLMRequest, LLMResponse, ModelProvider,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashMap;
 use std::result::Result as StdResult;
 use tracing::*;
+
+use super::super::HTTP_USER_AGENT;
+use async_trait::async_trait;
+use reqwest::Client;
 
 pub struct OpenAIModel {
     base_url: String,
@@ -31,53 +36,88 @@ impl OpenAIModel {
     }
 }
 
-use serde::{Deserialize, Serialize};
-#[derive(Debug, Serialize, Deserialize)]
-pub struct UsageCompletionTokensDetails {
-    #[serde(rename = "reasoning_tokens")]
-    pub reasoning_tokens: i64,
+#[derive(Debug, Serialize, Deserialize, Default)]
+enum InputContentType {
+    #[default]
+    #[serde(rename = "input_text")]
+    InputText,
+    #[serde(rename = "output_text")]
+    OutputText,
+    #[serde(rename = "input_image")]
+    Image,
+    #[serde(rename = "input_file")]
+    File,
+}
+
+#[derive(Debug, Serialize, Deserialize, Default)]
+struct InputContent {
+    #[serde(rename = "type")]
+    kind: InputContentType,
+    text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input_file: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input_image: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+struct Input {
+    role: String,
+    content: Vec<InputContent>,
+}
+
+#[derive(Serialize, Debug, Deserialize)]
+pub(crate) struct Tool {
+    #[serde(rename = "type")]
+    kind: ToolCallType,
+    name: String,
+    description: String,
+    parameters: Parameters,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub struct UsagePromptTokensDetails {
-    #[serde(rename = "cached_tokens")]
-    pub cached_tokens: i64,
-    #[serde(rename = "cache_write_tokens")]
-    pub cache_write_tokens: i64,
-    #[serde(rename = "cache_creation_input_tokens")]
-    pub cache_creation_input_tokens: i64,
+struct Request {
+    pub model: String,
+
+    pub reasoning_effort: Option<String>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input: Option<Vec<Input>>,
+
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub instructions: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tools: Vec<Tool>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub struct Usage {
-    #[serde(rename = "prompt_tokens")]
-    pub prompt_tokens: i64,
-    #[serde(rename = "completion_tokens")]
-    pub completion_tokens: i64,
-    #[serde(rename = "total_tokens")]
-    pub total_tokens: i64,
-    #[serde(rename = "prompt_tokens_details")]
-    pub prompt_tokens_details: UsagePromptTokensDetails,
-    #[serde(rename = "completion_tokens_details")]
-    pub completion_tokens_details: UsageCompletionTokensDetails,
+enum OutputContentType {
+    #[serde(rename = "output_text")]
+    Text,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub struct ChoicesMessage {
-    #[serde(rename = "content")]
-    pub content: String,
-    #[serde(rename = "role")]
-    pub role: String,
+struct OutputContent {
+    #[serde(rename = "type")]
+    kind: OutputContentType,
+    text: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub struct Choice {
-    #[serde(rename = "finish_reason")]
-    pub finish_reason: String,
-    #[serde(rename = "index")]
-    pub index: i64,
-    #[serde(rename = "message")]
-    pub message: ChoicesMessage,
+struct Output {
+    #[serde(rename = "type")]
+    kind: String,
+    id: String,
+
+    status: Option<String>,
+    // function call
+    call_id: Option<String>,
+    name: Option<String>,
+    arguments: Option<String>,
+    // text
+    role: Option<String>,
+    content: Option<Vec<OutputContent>>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -88,10 +128,6 @@ pub struct ResponseError {
     pub code: String,
     #[serde(rename = "message")]
     pub message: String,
-    #[serde(rename = "message_zh")]
-    pub message_zh: Option<String>,
-    #[serde(rename = "param")]
-    pub param: String,
     #[serde(rename = "source")]
     pub source: String,
     #[serde(rename = "request_id")]
@@ -99,31 +135,77 @@ pub struct ResponseError {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
-pub struct Response {
-    #[serde(rename = "choices")]
-    pub choices: Option<Vec<Choice>>,
-    #[serde(rename = "created")]
-    pub created: Option<i64>,
-    #[serde(rename = "id")]
-    pub id: Option<String>,
-    #[serde(rename = "model")]
-    pub model: Option<String>,
-    #[serde(rename = "object")]
-    pub object: Option<String>,
-    #[serde(rename = "usage")]
-    pub usage: Option<Usage>,
+struct Response {
+    #[serde(rename = "output")]
+    output: Option<Vec<Output>>,
     #[serde(rename = "error")]
-    pub error: Option<ResponseError>,
+    error: Option<ResponseError>,
+    #[serde(flatten)]
+    extra: HashMap<String, Value>,
 }
 
 #[async_trait]
 impl ModelProvider for OpenAIModel {
     async fn generate<'a>(&self, req: LLMRequest<'a>) -> StdResult<LLMResponse, LLMError> {
-        let r = req;
+        let mut input = vec![];
+        let mut tools = vec![];
 
-        info!("{}", serde_json::to_string_pretty(&r).unwrap());
-        let uri = format!("{}/v1/chat/completions", self.base_url);
-        //let uri = format!("{}/v1/responses", self.base_url);
+        for tool in req.tools {
+            tools.push(Tool {
+                name: tool.name.to_owned(),
+                kind: tool.kind.clone(),
+                description: tool.function.description.to_owned(),
+                parameters: tool.function.parameters.clone(),
+            });
+        }
+
+        for msg in req.messages {
+            let content = match msg {
+                LLMMessage::Assistant {
+                    content,
+                    tool_calls,
+                } => {
+                    if let Some(content) = content {
+                        InputContent {
+                            kind: InputContentType::OutputText,
+                            text: content.to_owned(),
+                            ..Default::default()
+                        }
+                    } else {
+                        continue;
+                    }
+                }
+                LLMMessage::Tool {
+                    tool_call_id,
+                    content,
+                } => InputContent {
+                    kind: InputContentType::InputText,
+                    text: content.to_owned(),
+                    ..Default::default()
+                },
+                LLMMessage::User { content } => InputContent {
+                    kind: InputContentType::InputText,
+                    text: content.to_owned(),
+                    ..Default::default()
+                },
+            };
+            input.push(Input {
+                role: msg.role().replace("tool", "developer"),
+                content: vec![content],
+            });
+        }
+
+        let r = Request {
+            model: req.model,
+            reasoning_effort: req.reasoning_effort,
+            instructions: req.instruction,
+            input: Some(input),
+            tools,
+        };
+
+        debug!("{}", serde_json::to_string_pretty(&r).unwrap());
+        //let uri = format!("{}/v1/chat/completions", self.base_url);
+        let uri = format!("{}/v1/responses", self.base_url);
         let raw_resp = self
             .http_cli
             .post(uri)
@@ -134,7 +216,7 @@ impl ModelProvider for OpenAIModel {
             .text()
             .await?;
 
-        info!("resp is {raw_resp:?}");
+        debug!("resp is {raw_resp:?}");
 
         let resp: Response = serde_json::from_str(&raw_resp)
             .map_err(|err| LLMError::InvalidResponse(format!("[{err}]{}", raw_resp)))?;
@@ -143,20 +225,46 @@ impl ModelProvider for OpenAIModel {
             return Err(LLMError::Unknown(raw_resp));
         }
 
-        let Some(choices) = resp.choices else {
+        let Some(output) = resp.output else {
             return Err(LLMError::Unknown(format!(
-                "not found choices, raw_resp is {:?}",
+                "not found output, raw_resp is {:?}",
                 raw_resp
             )));
         };
         // 获取内容
-        let content = choices.get(0).map(|item| item.message.content.clone());
+        let mut content = String::new();
+        let mut tool_calls = vec![];
+        for item in output {
+            if &item.kind == "function_call" {
+                tool_calls.push(ToolCall {
+                    id: item.call_id.unwrap_or("".to_string()),
+                    kind: ToolCallType::Function,
+                    function: FunctionCall {
+                        name: item.name.unwrap_or("".to_string()),
+                        arguments: item.arguments.unwrap_or("".to_string()),
+                    },
+                });
+            }
+
+            if &item.kind == "message" {
+                content = {
+                    if let Some(con) = item.content {
+                        con.get(0).unwrap().text.to_owned()
+                    } else {
+                        "".to_string()
+                    }
+                };
+            }
+        }
+
+        debug!("return content is {content}, tool calls is {tool_calls:?}");
         let res = LLMResponse {
             message: LLMMessage::Assistant {
-                content,
-                tool_calls: Vec::new(),
+                content: Some(content),
+                tool_calls: tool_calls,
             },
         };
+
         Ok(res)
     }
 }

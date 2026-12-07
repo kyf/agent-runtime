@@ -23,6 +23,7 @@ pub struct Agent {
     status: AgentStatus,
     tx: Sender<String>,
     tools: Vec<Tool>,
+    history: Vec<LLMMessage>,
 }
 
 impl Agent {
@@ -31,27 +32,23 @@ impl Agent {
             status: AgentStatus::Idle,
             tx,
             tools: init_tools(),
+            history: Vec::new(),
         }
     }
 
     pub(crate) async fn task(&mut self, input: String) {
         // 理解任务: 判断当前指令是直接回复还是需要进行规划
-        let mut msgs = vec![];
-        msgs.push(LLMMessage::Assistant {
-            content: Some("你好，有什么可以帮助你的吗？".to_string()),
-            tool_calls: Vec::default(),
-        });
-
-        msgs.push(LLMMessage::User { content: input });
+        self.history.push(LLMMessage::User { content: input });
 
         'outer: loop {
             let Ok(resp) = self
-                .request_llm(&msgs, &self.tools)
+                .request_llm(&self.history, &self.tools)
                 .await
                 .map_err(|err| error!("request llm failed: {:?}", err))
             else {
                 return;
             };
+
             match resp.message {
                 LLMMessage::Assistant {
                     content,
@@ -63,6 +60,10 @@ impl Agent {
                         if let Err(err) = self.tx.send(format!("{}", content)).await {
                             error!("task reply failed: {:?}", err);
                         }
+                        self.history.push(LLMMessage::Assistant {
+                            content: Some(content),
+                            tool_calls: Vec::new(),
+                        });
                         break 'outer;
                     }
 
@@ -70,21 +71,21 @@ impl Agent {
                         for call in tool_calls {
                             let call_id = call.id;
                             let FunctionCall { name, arguments } = call.function;
-                            info!("start call {name} ...");
+                            debug!("start call {name} ...");
                             let name_clone = name.clone();
                             if let Ok(ret) = self
                                 .call_tool(name, arguments)
                                 .await
                                 .map_err(|err| error!("call tool [{name_clone}] failed: {:?}", err))
                             {
-                                info!("call [{name_clone}] result is {ret}");
-                                msgs.push(LLMMessage::Tool {
+                                debug!("call [{name_clone}] result is {ret}");
+                                self.history.push(LLMMessage::Tool {
                                     tool_call_id: call_id,
                                     content: ret,
                                 });
-                                break 'outer;
                             }
                         }
+                        continue 'outer;
                     }
                 }
                 _ => {}
@@ -97,7 +98,6 @@ impl Agent {
             if t.name() == name {
                 let ret = t.execute(&arguments).await?;
                 return Ok(ret);
-                //
             }
         }
 
@@ -105,43 +105,6 @@ impl Agent {
     }
 
     async fn request_llm<'a>(&self, msgs: &[LLMMessage], tools: &[Tool]) -> Result<LLMResponse> {
-        /*
-        let mut msgs = vec![];
-        msgs.push(LLMMessage::Assistant {
-            content: Some("你好，有什么可以帮助你的吗？"),
-            tool_calls: Vec::default(),
-        });
-
-        msgs.push(LLMMessage::User {
-            content: "你帮我计算一下1+2等于几",
-        });
-
-        msgs.push(LLMMessage::Assistant {
-            content: None,
-            tool_calls: vec![ToolCall {
-                id: "call_001",
-                kind: ToolCallType::Function,
-                function: FunctionCall {
-                    name: "add",
-                    arguments: "{\"a\":1,\"b\":2}",
-                },
-            }],
-        });
-
-        msgs.push(LLMMessage::Tool {
-            content: "result is 3",
-            tool_call_id: "call_001",
-        });
-
-        msgs.push(LLMMessage::Assistant {
-            content: Some("1+2等于3呀"),
-            tool_calls: Vec::default(),
-        });
-
-        let msg_str = serde_json::to_string_pretty(&msgs).unwrap();
-        println!("{msg_str}");
-        */
-
         // 根据配置读取当前的模型和key
         let args = env::vars();
         let mut model = String::new();
@@ -168,8 +131,9 @@ impl Agent {
 
         let req = LLMRequest {
             model: model.clone(), // gpt-6.1-terra
+            instruction: None,
             messages: msgs,
-            reasoning_effort: "none".to_string(),
+            reasoning_effort: Some("high".to_string()),
             tools,
         };
         let cli = OpenAIModel::new(base_url, model, api_key);

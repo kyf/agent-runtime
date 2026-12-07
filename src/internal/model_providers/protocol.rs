@@ -24,10 +24,28 @@ pub(crate) enum LLMMessage {
     },
 }
 
+impl LLMMessage {
+    #[allow(unused)]
+    pub fn role(&self) -> String {
+        match self {
+            Self::Assistant {
+                content,
+                tool_calls,
+            } => "assistant".to_string(),
+            Self::Tool {
+                tool_call_id,
+                content,
+            } => "tool".to_string(),
+            Self::User { content } => "user".to_string(),
+        }
+    }
+}
+
 #[derive(Serialize, Debug)]
 pub(crate) struct LLMRequest<'a> {
     pub model: String,
-    pub reasoning_effort: String,
+    pub instruction: Option<String>,
+    pub reasoning_effort: Option<String>,
     pub messages: &'a [LLMMessage],
     pub tools: &'a [Tool],
 }

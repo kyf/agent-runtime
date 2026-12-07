@@ -4,6 +4,7 @@ use async_trait::async_trait;
 use reqwest::Client;
 use serde::Deserialize;
 use std::collections::HashMap;
+use tracing::*;
 
 use crate::internal::agent::{ParameterType, Parameters, Property, PropertyType, ToolExecute};
 
@@ -30,6 +31,7 @@ impl ToolExecute for Weather {
         let loc: Location = serde_json::from_str(input)?;
 
         let uri = format!("https://wttr.in/{}?format=3", loc.name);
+        info!("weather uri is {uri}");
         let ret = self.http_cli.get(uri).send().await?.text().await?;
         Ok(ret)
     }
