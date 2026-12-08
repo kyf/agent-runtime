@@ -21,6 +21,15 @@ pub struct OpenAIModel {
     http_cli: Client,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Role {
+    User,
+    Assistant,
+    System,
+    Developer,
+}
+
 impl OpenAIModel {
     pub fn new(base_url: String, model: String, api_key: String) -> Self {
         let cli = Client::builder()
@@ -62,7 +71,7 @@ struct InputContent {
 
 #[derive(Serialize, Deserialize, Debug)]
 struct Input {
-    role: String,
+    role: Role,
     content: Vec<InputContent>,
 }
 
@@ -160,17 +169,20 @@ impl ModelProvider for OpenAIModel {
         }
 
         for msg in req.messages {
-            let content = match msg {
+            let (content, role) = match msg {
                 LLMMessage::Assistant {
                     content,
                     tool_calls,
                 } => {
                     if let Some(content) = content {
-                        InputContent {
-                            kind: InputContentType::OutputText,
-                            text: content.to_owned(),
-                            ..Default::default()
-                        }
+                        (
+                            InputContent {
+                                kind: InputContentType::OutputText,
+                                text: content.to_owned(),
+                                ..Default::default()
+                            },
+                            Role::Assistant,
+                        )
                     } else {
                         continue;
                     }
@@ -178,19 +190,25 @@ impl ModelProvider for OpenAIModel {
                 LLMMessage::Tool {
                     tool_call_id,
                     content,
-                } => InputContent {
-                    kind: InputContentType::InputText,
-                    text: content.to_owned(),
-                    ..Default::default()
-                },
-                LLMMessage::User { content } => InputContent {
-                    kind: InputContentType::InputText,
-                    text: content.to_owned(),
-                    ..Default::default()
-                },
+                } => (
+                    InputContent {
+                        kind: InputContentType::InputText,
+                        text: content.to_owned(),
+                        ..Default::default()
+                    },
+                    Role::Developer,
+                ),
+                LLMMessage::User { content } => (
+                    InputContent {
+                        kind: InputContentType::InputText,
+                        text: content.to_owned(),
+                        ..Default::default()
+                    },
+                    Role::User,
+                ),
             };
             input.push(Input {
-                role: msg.role().replace("tool", "developer"),
+                role: role,
                 content: vec![content],
             });
         }

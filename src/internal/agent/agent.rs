@@ -68,22 +68,41 @@ impl Agent {
                     }
 
                     if tool_calls.len() > 0 {
+                        // 把当前tool calling也加入到history中
+                        let tool_calls_clone = tool_calls.iter().map(|item| item.clone()).collect();
+                        self.history.push(LLMMessage::Assistant {
+                            content: None,
+                            tool_calls: tool_calls_clone,
+                        });
                         for call in tool_calls {
                             let call_id = call.id;
                             let FunctionCall { name, arguments } = call.function;
                             debug!("start call {name} ...");
                             let name_clone = name.clone();
-                            if let Ok(ret) = self
+
+                            match self
                                 .call_tool(name, arguments)
                                 .await
                                 .map_err(|err| error!("call tool [{name_clone}] failed: {:?}", err))
                             {
-                                debug!("call [{name_clone}] result is {ret}");
-                                self.history.push(LLMMessage::Tool {
-                                    tool_call_id: call_id,
-                                    content: ret,
-                                });
-                            }
+                                Ok(ret) => {
+                                    debug!("call [{name_clone}] result is {ret}");
+                                    self.history.push(LLMMessage::Tool {
+                                        tool_call_id: call_id,
+                                        content: ret,
+                                    });
+                                }
+                                Err(err) => {
+                                    // 失败的tool execute结果也放到history中,暂时先不增加tool retry机制
+                                    self.history.push(LLMMessage::Tool {
+                                        tool_call_id: call_id,
+                                        content: format!(
+                                            "call tool [{name_clone}] failed: {:?}",
+                                            err
+                                        ),
+                                    });
+                                }
+                            };
                         }
                         continue 'outer;
                     }

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use crate::internal::agent::{ToolExecute, Weather};
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub(crate) struct FunctionCall {
     pub name: String,
     pub arguments: String,
@@ -35,7 +35,7 @@ impl From<String> for ToolCallType {
     }
 }
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub(crate) struct ToolCall {
     pub id: String,
     #[serde(rename = "type")]
